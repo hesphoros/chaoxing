@@ -36,25 +36,43 @@ def get_timestamp():
     return str(int(time.time() * 1000))
 
 
+_CAPTCHA_RESPONSE_MARKERS = (
+    "验证码",
+    "processverifypng.ac",
+    "processverify.ac",
+    "ucode",
+)
+
+
+def _looks_like_captcha_challenge(response_text: str) -> bool:
+    text = response_text.casefold()
+    return any(marker in text for marker in _CAPTCHA_RESPONSE_MARKERS)
+
+
 class SessionManager:
     _instance = None
     _login_lock = threading.Lock()
+    _instance_lock = threading.RLock()
 
     def __new__(cls, *args, **kwargs):
-        if cls._instance is None:
-            cls._instance = super().__new__(cls)
-        return cls._instance
+        with cls._instance_lock:
+            if cls._instance is None:
+                cls._instance = super().__new__(cls)
+            return cls._instance
 
     def __init__(self):
-        self._session = requests.Session()
-        self._session.mount("https://", HTTPAdapter(max_retries=10))
-        self._session.mount("http://", HTTPAdapter(max_retries=10))
-        self._session.request = functools.partial(self._session.request, timeout=5)
-        # For debug purposes
-        # self._session.verify=False
-        self._session.headers.clear()
-        self._session.headers.update(gc.HEADERS)
-        self._session.cookies.update(use_cookies())
+        with type(self)._instance_lock:
+            if getattr(self, "_initialized", False):
+                return
+
+            self._session = requests.Session()
+            self._session.mount("https://", HTTPAdapter(max_retries=10))
+            self._session.mount("http://", HTTPAdapter(max_retries=10))
+            self._session.request = functools.partial(self._session.request, timeout=5)
+            self._session.headers.clear()
+            self._session.headers.update(gc.HEADERS)
+            self._session.cookies.update(use_cookies())
+            self._initialized = True
 
     @classmethod
     def get_instance(cls) -> Self:
@@ -67,7 +85,8 @@ class SessionManager:
 
     @classmethod
     def update_cookies(cls):
-        cls.get_instance()._session.cookies.update(use_cookies())
+        with cls._instance_lock:
+            cls.get_instance()._session.cookies.update(use_cookies())
 
     @classmethod
     def relogin_if_needed(cls, chaoxing_instance) -> bool:
@@ -719,7 +738,7 @@ class Chaoxing:
         def perform_request(rt_val):
             params.update({"rt": rt_val, "_t": get_timestamp()})
             res = _session.get(_url, params=params, headers=headers)
-            if res.status_code == 403 or '验证码' in res.text or 'validate' in res.text:
+            if _looks_like_captcha_challenge(res.text):
                 logger.warning("检测到验证码拦截，正在尝试自动通过验证码...")
                 try:
                     from api.captcha import CxCaptcha
@@ -749,6 +768,8 @@ class Chaoxing:
                         logger.error("多次验证码通关失败，可能需要手动干预。")
                 except Exception as e:
                     logger.error(f"验证码通关逻辑异常: {e}")
+            elif res.status_code == 403:
+                logger.warning("视频进度上报收到 HTTP 403，但响应未匹配已知验证码标记；跳过 OCR 尝试")
             return res
 
         rt = _job['rt']
@@ -833,6 +854,7 @@ class Chaoxing:
 
     def _recover_after_forbidden(self, session: requests.Session, job: dict, _type: Literal["Video", "Audio"]):
         SessionManager.update_cookies()
+        session.cookies.update(SessionManager.get_session().cookies)
         refreshed = self._refresh_video_status(session, job, _type)
         if refreshed:
             return refreshed

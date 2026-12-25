@@ -101,7 +101,7 @@ class CxCaptcha:
         random_t = randint(0, 2147483647)
 
         res = self.s.get(api, params={'t': random_t})
-        if res.status_code == 200 and res.headers['Content-Type'] == 'image/png':
+        if res.status_code == 200 and res.headers.get('Content-Type', '').startswith('image/png'):
             return res.content
         else:
             # 提供的Cookies或UA存在问题，导致未能正常获取验证码内容
@@ -122,7 +122,9 @@ class CxCaptcha:
             'ucode': cap_token,
             'app': 0
         }
-        res = self.s.get(api, params=params)
+        # The endpoint signals successful validation with a redirect. Preserve the
+        # original 302 instead of letting Requests follow it and return the next page.
+        res = self.s.get(api, params=params, allow_redirects=False)
         if res.status_code == 302:
             return True
         else:

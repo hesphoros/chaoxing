@@ -8,6 +8,7 @@ import time
 import traceback
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 from tqdm import tqdm
 from api.answer import Tiku
 from api.base import Chaoxing, Account, StudyResult
@@ -269,17 +270,37 @@ def init_chaoxing(common_config, tiku_config, config_path=None):
     return chaoxing
 
 
+_AUDIO_EXTENSIONS = {".aac", ".flac", ".m4a", ".m4b", ".mp3", ".oga", ".ogg", ".opus", ".wav", ".wma"}
+
+
+def _preferred_media_type(job: dict) -> str | None:
+    """Infer an audio/video preference from explicit metadata or the resource name."""
+    for key in ("mediaType", "media_type", "resourceType"):
+        value = str(job.get(key, "")).casefold()
+        if "audio" in value:
+            return "Audio"
+        if "video" in value:
+            return "Video"
+
+    resource_name = str(job.get("name", ""))
+    extension = urlsplit(resource_name).path.rsplit(".", 1)
+    if len(extension) == 2 and f".{extension[-1].casefold()}" in _AUDIO_EXTENSIONS:
+        return "Audio"
+    return None
+
+
 def process_job(chaoxing: Chaoxing, course: dict, job: dict, job_info: dict, speed: float) -> StudyResult:
     """处理单个任务点"""
     # 视频任务
     if job["type"] == "video":
         logger.trace(f"识别到视频任务, 任务章节: {course['title']} 任务ID: {job['jobid']}")
-        # 超星的接口没有返回当前任务是否为Audio音频任务
+        preferred_media_type = _preferred_media_type(job)
+        media_type = preferred_media_type or "Video"
         video_result = chaoxing.study_video(
-            course, job, job_info, _speed=speed, _type="Video"
+            course, job, job_info, _speed=speed, _type=media_type
         )
-        if video_result.is_failure():
-            logger.warning("当前任务非视频任务, 正在尝试音频任务解码")
+        if video_result == StudyResult.FORBIDDEN and preferred_media_type is None:
+            logger.warning("媒体类型未能从任务信息识别，Video 路径收到 403；尝试 Audio 路径")
             video_result = chaoxing.study_video(
                 course, job, job_info, _speed=speed, _type="Audio")
         if video_result.is_failure():

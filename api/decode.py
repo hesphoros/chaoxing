@@ -341,10 +341,13 @@ def _process_read_task(card: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 def _process_video_task(card: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """处理视频类型任务"""
     try:
+        property_data = card.get("property", {}) or {}
         return {
             "type": "video",
             "jobid": card.get("jobid", ""),
-            "name": card.get("property", {}).get("name", ""),
+            "name": property_data.get("name", ""),
+            "mediaType": card.get("mediaType", property_data.get("mediaType", "")),
+            "resourceType": property_data.get("resourceType", ""),
             "otherinfo": card.get("otherInfo", ""),
             "mid": card["mid"],  # 必须字段，如果不存在会抛出异常
             "objectid": card.get("objectId", ""),
